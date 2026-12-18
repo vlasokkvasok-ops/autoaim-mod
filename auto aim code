@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+AutoAim Mod Generator for Minecraft 1.21.11 (Fabric)
+Создаёт полный проект мода со всеми файлами.
+Запуск: python create_autoaim.py
+"""
+import os
+import pathlib
+
+ROOT = pathlib.Path("autoaim-mod")
+
+# ═══════════════════════════════════════════════════════════════
+# СОДЕРЖИМОЕ ФАЙЛОВ
+# ═══════════════════════════════════════════════════════════════
+
+FILES = {
+
+"gradle.properties": """\
+# ⚠️ ОБНОВИ ВЕРСИИ! Проверь актуальные на https://fabricmc.net/develop/
+minecraft_version=1.21.11
+yarn_mappings=1.21.11+build.1
+loader_version=0.16.9
+fabric_version=0.110.0+1.21.11
+
+mod_version=1.0.0
+maven_group=com.example
+archives_base_name=autoaim
+""",
+
+"settings.gradle": """\
+pluginManagement {
+    repositories {
+        maven { url = 'https://maven.fabricmc.net/' }
+        gradlePluginPortal()
+    }
+}
+rootProject.name = 'autoaim-mod'
+""",
+
+"build.gradle": """\
+plugins {
+    id 'fabric-loom' version '1.7-SNAPSHOT'
+    id 'maven-publish'
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base { archivesName = project.archives_base_name }
+
+repositories { mavenCentral() }
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+}
+
+processResources {
+    inputs.property "version", project.version
+    filesMatching("fabric.mod.json") { expand "version": project.version }
+}
+
+tasks.withType(JavaCompile).configureEach { it.options.release = 21 }
+
+java {
+    withSourcesJar()
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+""",
+
+"src/main/resources/fabric.mod.json": """\
+{
+  "schemaVersion": 1,
+  "id": "autoaim",
+  "version": "${version}",
+  "name": "AutoAim",
+  "description": "Auto-aim for PvP. Use only in singleplayer or your own server.",
+  "authors": ["You"],
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.example.autoaim.AutoAimMod"]
+  },
+  "depends": {
+    "fabricloader": ">=0.15.0",
+    "fabric-api": "*",
+    "minecraft": "~1.21.11"
+  }
+}
+""",
+
+"src/main/resources/assets/autoaim/lang/en_us.json": """\
+{
+  "key.autoaim.activate": "Auto-Aim (Hold)",
+  "key.autoaim.toggleAttack": "Toggle Auto-Attack",
+  "category.autoaim": "AutoAim"
+}
+""",
+
+"src/main/resources/assets/autoaim/lang/ru_ru.json": """\
+{
+  "key.autoaim.activate": "Авто-аим (Удерживать)",
+  "key.autoaim.toggleAttack": "Переключить авто-удар",
+  "category.autoaim": "AutoAim"
+}
+""",
+
+"src/main/java/com/example/autoaim/AutoAimConfig.java": """\
+package com.example.autoaim;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import net.fabricmc.loader.api.FabricLoader;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+public class AutoAimConfig {
+    public float radius = 4.5f;
+    public float smoothness = 0.35f;
+    public float fov = 90.0f;
+    public boolean targetPlayers = true;
+    public boolean targetMobs = true;
+    public boolean targetPassive = false;
+    public boolean autoAttack = false;
+    public int attackCooldownMs = 650;
+    public boolean showTarget = true;
+
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static Path configPath() {
+        return FabricLoader.getInstance().getConfigDir().resolve("autoaim.json");
+    }
+
+    public static AutoAimConfig load() {
+        Path p = configPath();
+        if (!Files.exists(p)) {
+            AutoAimConfig cfg = new AutoAimConfig();
+            cfg.save();
+            return cfg;
+        }
+        try {
+            String json = Files.readString(p);
+            return GSON.fromJson(json, AutoAimConfig.class);
+        } catch (Exception e) {
+            e.printStackTrace();
+            return new AutoAimConfig();
+        }
+    }
+
+    public void save() {
+        try {
+            Files.writeString(configPath(), GSON.toJson(this));
+        } catch (IOException e) {
+            e.printStackTrace();
+        }
+    }
+}
+""",
+
+"src/main/java/com/example/autoaim/AimBot.java": """\
+package com.example.autoaim;
+
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.mob.HostileEntity;
+import net.minecraft.entity.passive.PassiveEntity;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.util.Hand;
+import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
+
+public class AimBot {
+    private static long lastAttackTime = 0;
+
+    public static void tick(MinecraftClient client, AutoAimConfig cfg, boolean active) {
+        if (!active || client.player == null || client.world == null) return;
+        ClientPlayerEntity player = client.player;
+
+        Entity target = findTarget(client, player, cfg);
+        if (target == null) return;
+
+        Vec3d eye = player.getEyePos();
+        Vec3d targetPos = target.getBoundingBox().getCenter();
+
+        double dx = targetPos.x - eye.x;
+        double dy = targetPos.y - eye.y;
+        double dz = targetPos.z - eye.z;
+        double horizontal = Math.sqrt(dx * dx + dz * dz);
+
+        float targetYaw = (float) Math.toDegrees(Math.atan2(dz, dx)) - 90.0f;
+        float targetPitch = (float) -Math.toDegrees(Math.atan2(dy, horizontal));
+
+        float curYaw = player.getYaw();
+        float curPitch = player.getPitch();
+
+        float yawDiff = MathHelper.wrapDegrees(targetYaw - curYaw);
+        float pitchDiff = targetPitch - curPitch;
+
+        float smooth = MathHelper.clamp(cfg.smoothness, 0.05f, 1.0f);
+        float newYaw = curYaw + yawDiff * smooth;
+        float newPitch = MathHelper.clamp(curPitch + pitchDiff * smooth, -90f, 90f);
+
+        player.setYaw(newYaw);
+        player.setPitch(newPitch);
+
+        if (cfg.autoAttack && client.interactionManager != null) {
+            long now = System.currentTimeMillis();
+            if (now - lastAttackTime >= cfg.attackCooldownMs) {
+                double dist = player.distanceTo(target);
+                if (dist <= cfg.radius) {
+                    client.interactionManager.attackEntity(player, target);
+                    player.swingHand(Hand.MAIN_HAND);
+                    lastAttackTime = now;
+                }
+            }
+        }
+    }
+
+    private static Entity findTarget(MinecraftClient client, ClientPlayerEntity player, AutoAimConfig cfg) {
+        Entity best = null;
+        double bestDist = Double.MAX_VALUE;
+
+        Vec3d eye = player.getEyePos();
+        Vec3d look = player.getRotationVec(1.0f);
+        double cosFov = Math.cos(Math.toRadians(cfg.fov * 0.5));
+
+        for (Entity e : client.world.getEntities()) {
+            if (e == player || !e.isAlive()) continue;
+
+            boolean ok = false;
+            if (e instanceof PlayerEntity && cfg.targetPlayers) ok = true;
+            else if (e instanceof HostileEntity && cfg.targetMobs) ok = true;
+            else if (e instanceof PassiveEntity && cfg.targetPassive) ok = true;
+            if (!ok) continue;
+
+            if (e instanceof LivingEntity le && le.isDead()) continue;
+
+            double dist = player.distanceTo(e);
+            if (dist > cfg.radius) continue;
+
+            Vec3d to = e.getBoundingBox().getCenter().subtract(eye).normalize();
+            if (look.dotProduct(to) < cosFov) continue;
+
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = e;
+            }
+        }
+        return best;
+    }
+}
+""",
+
+"src/main/java/com/example/autoaim/AutoAimMod.java": """\
+package com.example.autoaim;
+
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.util.InputUtil;
+import org.lwjgl.glfw.GLFW;
+
+public class AutoAimMod implements ClientModInitializer {
+    public static AutoAimConfig config;
+    public static KeyBinding activateKey;
+    public static KeyBinding toggleAttackKey;
+    private static boolean prevToggle = false;
+
+    @Override
+    public void onInitializeClient() {
+        config = AutoAimConfig.load();
+
+        activateKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.autoaim.activate",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_R,
+                "category.autoaim"
+        ));
+
+        toggleAttackKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.autoaim.toggleAttack",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_F,
+                "category.autoaim"
+        ));
+
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            boolean now = toggleAttackKey.isPressed();
+            if (now && !prevToggle) {
+                config.autoAttack = !config.autoAttack;
+                config.save();
+            }
+            prevToggle = now;
+
+            AimBot.tick(client, config, activateKey.isPressed());
+        });
+    }
+}
+""",
+
+"README.md": """\
+# AutoAim Mod (Fabric 1.21.11)
+
+⚠️ **Только для одиночки / своего сервера.** На публичных серверах — бан.
+
+## Управление
+- **R** (удерживать) — автоаим
+- **F** (нажать) — вкл/выкл авто-удар
+
+## Настройки
+`.minecraft/config/autoaim.json`:
+- `radius` — дистанция (4.5 = ваниль)
+- `smoothness` — плавность (0.15–0.25 = незаметно, 1.0 = мгновенно)
+- `fov` — угол поиска (90° = впереди)
+- `autoAttack` — авто-удар
+- `attackCooldownMs` — задержка удара
+
+## Сборка
+```bash
+cd autoaim-mod
+./gradlew build      # Linux/Mac
+gradlew.bat build    # Windows
