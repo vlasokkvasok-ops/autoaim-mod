@@ -1,10 +1,6 @@
 
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-AutoAim Mod Generator for Minecraft 1.21.11 (Fabric)
-Запуск: python create_autoaim.py
-"""
 import pathlib
 
 ROOT = pathlib.Path("autoaim-mod")
@@ -39,9 +35,7 @@ plugins {
 
 version = project.mod_version
 group = project.maven_group
-
 base { archivesName = project.archives_base_name }
-
 repositories { mavenCentral() }
 
 dependencies {
@@ -71,7 +65,7 @@ java {
   "id": "autoaim",
   "version": "${version}",
   "name": "AutoAim",
-  "description": "Auto-aim for PvP. Use only in singleplayer or your own server.",
+  "description": "Auto-aim. Singleplayer only.",
   "authors": ["You"],
   "environment": "client",
   "entrypoints": {
@@ -80,24 +74,8 @@ java {
   "depends": {
     "fabricloader": ">=0.15.0",
     "fabric-api": "*",
-    "minecraft": "~1.21.11"
+    "minecraft": ">=1.21"
   }
-}
-""",
-
-"src/main/resources/assets/autoaim/lang/en_us.json": """\
-{
-  "key.autoaim.activate": "Auto-Aim (Hold)",
-  "key.autoaim.toggleAttack": "Toggle Auto-Attack",
-  "category.autoaim": "AutoAim"
-}
-""",
-
-"src/main/resources/assets/autoaim/lang/ru_ru.json": """\
-{
-  "key.autoaim.activate": "Авто-аим (Удерживать)",
-  "key.autoaim.toggleAttack": "Переключить авто-удар",
-  "category.autoaim": "AutoAim"
 }
 """,
 
@@ -121,7 +99,6 @@ public class AutoAimConfig {
     public boolean targetPassive = false;
     public boolean autoAttack = false;
     public int attackCooldownMs = 650;
-    public boolean showTarget = true;
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static Path configPath() {
@@ -136,8 +113,7 @@ public class AutoAimConfig {
             return cfg;
         }
         try {
-            String json = Files.readString(p);
-            return GSON.fromJson(json, AutoAimConfig.class);
+            return GSON.fromJson(Files.readString(p), AutoAimConfig.class);
         } catch (Exception e) {
             e.printStackTrace();
             return new AutoAimConfig();
@@ -196,17 +172,13 @@ public class AimBot {
         float pitchDiff = targetPitch - curPitch;
 
         float smooth = MathHelper.clamp(cfg.smoothness, 0.05f, 1.0f);
-        float newYaw = curYaw + yawDiff * smooth;
-        float newPitch = MathHelper.clamp(curPitch + pitchDiff * smooth, -90f, 90f);
-
-        player.setYaw(newYaw);
-        player.setPitch(newPitch);
+        player.setYaw(curYaw + yawDiff * smooth);
+        player.setPitch(MathHelper.clamp(curPitch + pitchDiff * smooth, -90f, 90f));
 
         if (cfg.autoAttack && client.interactionManager != null) {
             long now = System.currentTimeMillis();
             if (now - lastAttackTime >= cfg.attackCooldownMs) {
-                double dist = player.distanceTo(target);
-                if (dist <= cfg.radius) {
+                if (player.distanceTo(target) <= cfg.radius) {
                     client.interactionManager.attackEntity(player, target);
                     player.swingHand(Hand.MAIN_HAND);
                     lastAttackTime = now;
@@ -255,63 +227,39 @@ package com.example.autoaim;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
-import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.util.InputUtil;
 import org.lwjgl.glfw.GLFW;
 
 public class AutoAimMod implements ClientModInitializer {
     public static AutoAimConfig config;
-    public static KeyBinding activateKey;
-    public static KeyBinding toggleAttackKey;
     private static boolean prevToggle = false;
 
     @Override
     public void onInitializeClient() {
         config = AutoAimConfig.load();
 
-        activateKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "key.autoaim.activate",
-                InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_R,
-                "category.autoaim"
-        ));
-
-        toggleAttackKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "key.autoaim.toggleAttack",
-                InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_F,
-                "category.autoaim"
-        ));
-
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            boolean now = toggleAttackKey.isPressed();
-            if (now && !prevToggle) {
+            if (client.getWindow() == null || client.currentScreen != null) return;
+
+            long handle = client.getWindow().getHandle();
+            boolean toggleDown = InputUtil.isKeyPressed(handle, GLFW.GLFW_KEY_F);
+            if (toggleDown && !prevToggle) {
                 config.autoAttack = !config.autoAttack;
                 config.save();
             }
-            prevToggle = now;
+            prevToggle = toggleDown;
 
-            AimBot.tick(client, config, activateKey.isPressed());
+            boolean active = InputUtil.isKeyPressed(handle, GLFW.GLFW_KEY_R);
+            AimBot.tick(client, config, active);
         });
     }
 }
 """,
 
 "README.md": """\
-# AutoAim Mod (Fabric 1.21.11)
-
-⚠️ Только для одиночки / своего сервера.
-
-## Управление
-- R (удерживать) — автоаим
-- F (нажать) — вкл/выкл авто-удар
-
-## Настройки
-.minecraft/config/autoaim.json
-
-## Сборка
-gradle build
+# AutoAim Mod (Fabric)
+Hold R = autoaim, F = toggle auto-attack.
+Config: .minecraft/config/autoaim.json
 """
 }
 
